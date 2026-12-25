@@ -82,10 +82,27 @@ async function raw(f){
  return buffers.get(f)
 }
 async function localDownload(t){download(new Uint8Array(await raw(t.file)),t.filename||t.file)}
+// Self-contained public MIDI demonstration. No user recordings.
+const demoKey='afterglow-01'
+function makeDemo(){
+ const chordNames=['Fm9','B♭13','E♭maj9','Cm9','Fm9','Gm7','A♭maj9','B♭9sus']
+ const chords=[[56,60,63,67],[56,62,65,67],[55,58,62,65],[55,58,62,63],[56,60,63,67],[55,58,62,65],[55,58,60,63],[56,60,63,65]]
+ const bass=[29,34,39,36,29,31,32,34],keys=[],low=[],top=[]
+ const motif=[[[.75,72],[1.5,75],[2.75,79]],[[.5,77],[1.25,74],[3,70]],[[.75,67],[1.5,70],[2.75,74]],[[.5,75],[2,70]],[[.75,72],[1.5,75],[2.75,79]],[[.5,82],[1.25,79],[3,77]],[[.75,75],[1.5,72],[2.75,70]],[[.5,68],[1.25,70],[3.25,67]]]
+ chords.forEach((notes,i)=>{
+ const start=i*4,r=bass[i]
+ for(const [x,len,v] of (i%2?[[0,.72,80],[1.52,.4,72],[2.52,.87,85]]:[[0,1.1,81],[1.77,.38,66],[2.52,.64,82],[3.52,.28,65]]))
+ notes.forEach((n,k)=>keys.push([start+x+k/120,len-k/120,n,v-[2,8,5,0][k]]))
+ for(const [x,len,n,v] of [[0,.83,r,100],[1.52,.34,r,84],[2,.42,r+12,61],[2.52,.66,r,94],[3.52,.3,i===7?36:r+7,76]])low.push([start+x,len,n,v])
+ motif[i].forEach(([x,n],k)=>top.push([start+x,k===2?.55:.28,n,k===1?72:62]))
+ })
+ return {demoKey,name:'Afterglow',key:'E♭ Major',style:'Deep House',memo:'原创试听 · 先听和弦与低音，再切换独奏对比高音动机。',scenes:[{name:'夜色 · 8 小节',bars:8,bpm:126,chordNames,tracks:[M('Chords',demoKey),M('Bass',demoKey,1,'Bass'),M('Pluck',demoKey,2)].map((t,i)=>({...t,vol:[70,84,53][i],pattern:[keys,low,top][i]}))}]}
+}
 async function load(t){
  if(data.has(t))return
  let f=t.file,obj
- if(f==='original'||f==='gentle')obj={notes:rolls.flatMap((a,i)=>a.filter(n=>f!=='gentle'||n!==74).map(n=>[i*4,4,n,78])).concat([[3,1,79,75],[19,1,79,75]])}
+ if(f===demoKey&&t.pattern)obj={notes:t.pattern}
+ else if(f==='original'||f==='gentle')obj={notes:rolls.flatMap((a,i)=>a.filter(n=>f!=='gentle'||n!==74).map(n=>[i*4,4,n,78])).concat([[3,1,79,75],[19,1,79,75]])}
  else if(f==='sub')obj={notes:roots.flatMap((n,i)=>[[0,.8],[1.5,.35],[2,.78],[3.5,.34]].map(([x,l])=>[i*4+x,l,n,90]))}
  else if(t.kind)obj=parse(await raw(f)).tracks[t.idx]
  else{if(!ctx)ctx=new AudioContext();obj={audio:await ctx.decodeAudioData((await raw(f)).slice(0))}}
@@ -182,7 +199,7 @@ function grid(){
  let black=pitch(n).includes('#')
  left+='<button data-k="'+n+'" class="'+(black?'black':'')+'" style="height:'+ht+'px">'+pitch(n)+'</button>'
  cells+='<div class="line '+(black?'dark':'')+'" style="height:'+ht+'px"></div>'}
- let chordNames=scene().ab?(tracks()[0].file==='gentle'?['A♭','B♭sus4','Cm','E♭/G','A♭','B♭sus4','Cm','E♭']:tracks()[0].file==='original'?['A♭','B♭add4','Cm','E♭/G','A♭','B♭add4','Cm','E♭']:['A♭maj7','B♭sus4(9)','Cm7','E♭add9/G','A♭maj7','B♭sus4(9)','Cm7','E♭add9']):scene().full?('Cm9 E♭maj9/B♭ Fm9 A♭maj9 Cm9 E♭maj9/B♭ Fm9 B♭7sus4 A♭maj9 Cm9 E♭maj9/G B♭7sus4 A♭maj9 E♭maj9/G Fm11 B♭7sus4 Cm9 A♭maj9 E♭maj9/G B♭7sus4').split(' '):[]
+ let chordNames=scene().chordNames|| (scene().ab?(tracks()[0].file==='gentle'?['A♭','B♭sus4','Cm','E♭/G','A♭','B♭sus4','Cm','E♭']:tracks()[0].file==='original'?['A♭','B♭add4','Cm','E♭/G','A♭','B♭add4','Cm','E♭']:['A♭maj7','B♭sus4(9)','Cm7','E♭add9/G','A♭maj7','B♭sus4(9)','Cm7','E♭add9']):scene().full?('Cm9 E♭maj9/B♭ Fm9 A♭maj9 Cm9 E♭maj9/B♭ Fm9 B♭7sus4 A♭maj9 Cm9 E♭maj9/G B♭7sus4 A♭maj9 E♭maj9/G Fm11 B♭7sus4 Cm9 A♭maj9 E♭maj9/G B♭7sus4').split(' '):[])
  for(let i=0;i<bars;i++)ruler+='<button data-x="'+i+'" class="'+(i*4>=lo&&i*4<hi?'range':'')+'">'+(i+1)+' <em>'+(!shift&&t.kind?chordNames[i]||'':'')+'</em></button>'
  for(let [x,l,n,v] of ns){let name=pitch(n+shift);tags+='<button data-k="'+(n+shift)+'" title="'+name+' · 力度 '+v+'" class="tile" style="top:'+((max-n-shift)*ht+1)+'px;height:'+(ht-2)+'px;left:'+100*(x+t.offset)/total()+'%;width:calc('+100*l/total()+'% - 1px)">'+(l*zoom>.59?name:'')+'</button>'}
  g.style.width='max(100%, '+(56+Math.min(35000,bars*95*zoom))+'px)'
@@ -328,6 +345,9 @@ async function boot(){
  ready=true;$('#sync').textContent='仅存本机'
  }catch{$('#sync').textContent='仅试听';msg('浏览器未启用本地存储，无法保存')}
  let idx=[];try{idx=JSON.parse(localStorage.getItem('starchord:current')||'[]')}catch{}
+ let demo=projects.findIndex(x=>x.demoKey===demoKey)
+ if(demo<0)demo=projects.push(makeDemo())-1
+ if(new URLSearchParams(location.search).get('project')==='afterglow'||!projects.some(x=>!x.demoKey&&x.scenes.some(s=>s.tracks.length)))idx=[demo,0]
  if(projects[idx[0]]?.scenes[idx[1]])await open(idx[0],idx[1]);else await open(0,0)
 }
 boot()
