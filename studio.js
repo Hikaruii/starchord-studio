@@ -119,7 +119,7 @@ function makeDemo(){
 async function load(t){
  if(data.has(t))return
  let f=t.file,obj
- if((f===demoKey||f==="beat-v1")&&t.pattern)obj={notes:t.pattern}
+ if((f===demoKey||f==='beat-v1'||f==='score-v1')&&t.pattern)obj={notes:t.pattern}
  else if(f==='original'||f==='gentle')obj={notes:rolls.flatMap((a,i)=>a.filter(n=>f!=='gentle'||n!==74).map(n=>[i*4,4,n,78])).concat([[3,1,79,75],[19,1,79,75]])}
  else if(f==='sub')obj={notes:roots.flatMap((n,i)=>[[0,.8],[1.5,.35],[2,.78],[3.5,.34]].map(([x,l])=>[i*4+x,l,n,90]))}
  else if(t.kind)obj=parse(await raw(f)).tracks[t.idx]
@@ -378,7 +378,7 @@ function analysisLink(hash){
   })
   return {name:str(title),bpm,bars,report:str(report,3000),tracks,score:true}
  })
- return {name:str(name),style:str(style),key:str(key),scenes,beatId:hash,memo:scenes.map(s=>s.report).join('\\n')}
+ return {name:str(name),style:str(style),key:str(key),scenes,beatId:hash,memo:scenes.map(s=>s.report).join('\n')}
 }
 function beatLink(hash){
  if(hash.length>4096)throw Error()
