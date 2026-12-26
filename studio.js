@@ -94,7 +94,82 @@ function storage(k,val){
  tr.oncomplete=()=>ok(req.result);tr.onabort=()=>fail(Error('保存失败，请检查本地空间'))
  })
 }
+
+// Encrypted preview packs. AES-GCM keys stay in the URL fragment and the local
+// browser's project library. The public repository holds only random IDs and ciphertext.
+const vaults=new Map(),vaultAssets=new Map()
+const unhex=s=>Uint8Array.from(s.match(/../g),x=>parseInt(x,16))
+function vaultSpec(hash){
+ const match=/^#listen=([a-f0-9]{32})\.([1-9]|[12][0-9]|3[0-2])\.([a-f0-9]{64})$/.exec(hash)
+ if(!match)throw Error('试听链接不完整')
+ return {id:match[1],count:Number(match[2]),key:match[3]}
+}
+async function vaultPack(hash){
+ const cfg=vaultSpec(hash)
+ if(vaults.has(hash))return vaults.get(hash)
+ const promise=(async()=>{
+  const parts=await Promise.all(Array.from({length:cfg.count},async(_,i)=>{
+   const path='vault/'+cfg.id+'.'+i+'.txt'
+   const r=await fetch(path,{referrerPolicy:'no-referrer',cache:'force-cache'})
+   if(!r.ok)throw Error('试听素材尚未发布')
+   const body=await r.text()
+   if(body.length>800000||!/^[A-Za-z0-9+/=]+$/.test(body))throw Error('试听数据无效')
+   return body
+  }))
+  const ciphertext=Uint8Array.from(atob(parts.join('')),c=>c.charCodeAt(0))
+  const key=await crypto.subtle.importKey('raw',unhex(cfg.key),'AES-GCM',false,['decrypt'])
+  const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:ciphertext.slice(0,12)},key,ciphertext.slice(12))
+  const decoded=await new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+  if(decoded.byteLength>72*1024*1024)throw Error('试听项目过大')
+  const pack=JSON.parse(new TextDecoder().decode(decoded))
+  const str=(s,n=80)=>{if(typeof s!=='string'||s.length>n)throw Error('试听数据无效');return s}
+  const list=(a,n)=>{if(!Array.isArray(a)||!a.length||a.length>n)throw Error('试听数据无效');return a}
+  if(pack.v!==1)throw Error('试听版本不支持')
+  const assets=new Map()
+  const scenes=list(pack.scenes,20).map((sc,si)=>{
+   if(!Number.isFinite(sc.bpm)||sc.bpm<40||sc.bpm>240||!Number.isInteger(sc.bars)||sc.bars<1||sc.bars>256)throw Error('试听数据无效')
+   const tracks=list(sc.tracks,24).map((t,ti)=>{
+    const name=str(t.name)
+    if(t.kind){
+     if(!['Keys','Pad','Bass','Drums'].includes(t.kind))throw Error('试听数据无效')
+     const pattern=list(t.notes,4096).map(([x,l,n,v])=>{
+      if(![x,l,n,v].every(Number.isFinite)||x<0||l<=0||x+l>sc.bars*4||!Number.isInteger(n)||n<0||n>127||!Number.isInteger(v)||v<1||v>127)throw Error('试听数据无效')
+      return [x,l,n,v]
+     })
+     return {...M(name,'score-v1',0,t.kind),pattern,mute:!!t.mute}
+    }
+    const b64=str(t.audio,48*1024*1024)
+    if(!/^[A-Za-z0-9+/=]+$/.test(b64))throw Error('试听音频无效')
+    const file='vault:'+cfg.id+':'+si+':'+ti
+    const filename=str(t.filename,120)
+    if(!/\.(mp3|wav|ogg|m4a|flac)$/i.test(filename))throw Error('试听音频格式不支持')
+    assets.set(file,b64)
+    return {...A(name,file,0,!!t.mute),filename,vol:Math.min(100,Math.max(0,Number.isFinite(t.vol)?t.vol:100))}
+   })
+   const report=str(sc.report||'',8000)
+   return {name:str(sc.name),bpm:sc.bpm,bars:sc.bars,tracks,report,score:true,vault:true}
+  })
+  const item={name:str(pack.name),style:str(pack.style),key:str(pack.key),scenes,vault:hash,beatId:hash,memo:scenes.map(s=>s.report).join('\n')}
+  for(const [f,b64] of assets)vaultAssets.set(f,b64)
+  return item
+ })()
+ vaults.set(hash,promise)
+ try{return await promise}catch(err){vaults.delete(hash);throw err}
+}
+async function vaultRaw(file){
+ if(!vaultAssets.has(file)){
+  const pr=projects.find(pr=>pr.vault&&pr.scenes.some(sc=>sc.tracks.some(t=>t.file===file)))
+  if(!pr)throw Error('找不到试听项目')
+  await vaultPack(pr.vault)
+ }
+ const b64=vaultAssets.get(file)
+ if(!b64)throw Error('试听音频不可用')
+ if(!buffers.has(file))buffers.set(file,Uint8Array.from(atob(b64),c=>c.charCodeAt(0)).buffer)
+ return buffers.get(file)
+}
+
 async function raw(f){
+ if(f.startsWith("vault:"))return vaultRaw(f)
  if(f.startsWith('@'))return (await storage(f)).arrayBuffer()
  if(!buffers.has(f))buffers.set(f,Uint8Array.from(atob(files[f]),c=>c.charCodeAt(0)).buffer)
  return buffers.get(f)
@@ -141,7 +216,7 @@ function stop(reset=false){
  $('#play').innerHTML=icon('play');paint()
 }
 function play(){
- init();if(!tracks().some(t=>data.has(t)))return msg('请先载入可播放的轨道')
+ init();if(!tracks().some(t=>data.has(t)))return msg('请等待试听素材加载完成')
  if(pos>=hi-.005||pos<lo)pos=lo
  playing=true;$('#play').innerHTML=icon('pause')
  let sec=60/bpm,now=ctx.currentTime+.045;start=now-pos*sec
@@ -249,7 +324,7 @@ function draw(){
  q('.mini').onclick=e=>{let r=q('.mini').getBoundingClientRect();sel=i;seek((e.clientX-r.left)/r.width*total());draw()}
  for(let key of ['mute','solo'])q('.'+key).onclick=()=>{tr[key]=!tr[key];vol();draw()}
  q('input').oninput=e=>{tr.vol=+e.target.value;vol()}
- q('.dl').onclick=()=>{if(tr.kind&&notes(tr).length)download(exportMidi([{notes:notes(tr),kind:tr.kind}],bpm,shift),tr.name+'.mid');else if(!tr.kind)localDownload(tr)}
+ q('.dl').onclick=()=>{if(tr.kind&&notes(tr).length)download(exportMidi([{notes:notes(tr),kind:tr.kind}],bpm,shift),tr.name+'.mid');else if(!tr.kind)localDownload(tr).catch(()=>msg('试听文件尚未载入'))}
  q('.settings').onclick=()=>form('track',i)
  });paint()
 }
@@ -411,11 +486,12 @@ function beatLink(hash){
 }
 function report(){
  const box=$('#report'),s=scene()
- box.hidden=!s.report
- if(!s.report){box.replaceChildren();return}
+ box.hidden=!s.report&&!s.vault
+ if(!s.report&&!s.vault){box.replaceChildren();return}
  let html='<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><strong>音乐分析</strong>'
  project().scenes.forEach((part,i)=>{if(part.report)html+='<button data-part="'+i+'" class="'+(j===i?'primary':'')+'">'+esc(part.name)+'</button>'})
  html+='</div><p style="white-space:pre-line;overflow-wrap:anywhere;line-height:1.7;margin:10px 0">'+esc(s.report)+' 每拍 '+(60000/s.bpm).toFixed(1)+' ms · 每格 '+(15000/s.bpm).toFixed(1)+' ms</p>'
+ if(s.vault)html+='<p style="margin:0 0 8px;font-size:12px;color:#9ddcc3">加密在线试听 · '+(s.tracks.some(t=>!t.kind)?'选择播放即可听到处理后音频 · 点击分轨查看波形':'本页为 MIDI 载波参考')+'</p>'
  if(!s.score){
  html+='<div style="max-height:290px;overflow:auto"><div style="min-width:448px;display:grid;grid-template-columns:78px repeat(16,1fr);gap:4px;text-align:center;line-height:23px;font-size:12px"><span>1/16</span>'
  for(let i=1;i<=16;i++)html+='<span>'+i+'</span>'
@@ -444,7 +520,19 @@ async function boot(){
  let demo=projects.findIndex(x=>x.demoKey===demoKey)
  if(demo<0)demo=projects.push(makeDemo())-1
  if(new URLSearchParams(location.search).get('project')==='afterglow'||!projects.some(x=>!x.demoKey&&x.scenes.some(s=>s.tracks.length)))idx=[demo,0]
- if(/^#(beat|analysis)=/.test(location.hash)){
+ if(location.hash.startsWith('#listen=')){
+  try{
+   let k=projects.findIndex(pr=>pr.vault===location.hash)
+   if(k<0){
+    $('#sync').textContent='正在解密试听…'
+    const item=await vaultPack(location.hash)
+    k=projects.push(item)-1
+    if(ready)try{await storage('library',projects)}catch{}
+   }
+   $('#sync').textContent='加密试听 · 仅存本机'
+   idx=[k,0]
+  }catch{msg('试听链接无法解密或素材还未发布，请刷新或检查链接');$('#sync').textContent='仅存本机'}
+ }else if(/^#(beat|analysis)=/.test(location.hash)){
   try{
    const item=location.hash.startsWith('#beat=')?beatLink(location.hash):analysisLink(location.hash)
    let k=projects.findIndex(pr=>pr.beatId===item.beatId)
@@ -454,5 +542,5 @@ async function boot(){
  }
  if(projects[idx[0]]?.scenes[idx[1]])await open(idx[0],idx[1]);else await open(0,0)
 }
-window.addEventListener('hashchange',()=>{if(/^#(beat|analysis)=/.test(location.hash))location.reload()})
+window.addEventListener('hashchange',()=>{if(/^#(beat|analysis|listen)=/.test(location.hash))location.reload()})
 boot()
