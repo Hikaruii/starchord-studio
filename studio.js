@@ -27,9 +27,9 @@ function exportMidi(tracks,bpm,shift){
  const be=(v,k)=>Array.from({length:k},(_,i)=>(v>>8*(k-i-1))&255)
  const vl=v=>{let a=[v&127];while(v>>=7)a.unshift((v&127)|128);return a}
  let out=[77,84,104,100,0,0,0,6,0,+(tracks.length>1),...be(tracks.length,2),1,224]
- tracks.forEach(({notes},i)=>{
+ tracks.forEach(({notes,kind},i)=>{
  let data=[0,255,81,3,...be(Math.round(6e7/bpm),3)],last=0,events=[]
- let ch=i%15;if(ch>=9)ch++
+ let ch=i%15;if(ch>=9)ch++;if(kind==='Drums')ch=9
  for(let [b,l,k,v] of notes){k=Math.max(0,Math.min(127,k+shift));events.push([Math.round(b*480),144+ch,k,v],[Math.round((b+l)*480),128+ch,k,0])}
  events.sort((a,b)=>a[0]-b[0]||a[1]-b[1]).forEach(([t,...m])=>{data.push(...vl(t-last),...m);last=t})
  data.push(...vl(Math.ceil(last/1920)*1920-last),255,47,0);out.push(77,84,114,107,...be(data.length,4));for(let x of data)out.push(x)
@@ -37,6 +37,24 @@ function exportMidi(tracks,bpm,shift){
  return new Uint8Array(out)
 }
 function voice(ctx,dest,n,t,d,v,kind){
+ if(kind==='Drums'){
+  const env=ctx.createGain(),clap=n===39,pulse=n===76
+  const len=clap?.15:pulse?.075:.28
+  env.connect(dest);env.gain.setValueAtTime(v/127*(clap?.3:pulse?.19:.65),t)
+  env.gain.exponentialRampToValueAtTime(.0001,t+len)
+  if(clap){
+   const src=ctx.createBufferSource(),buf=ctx.createBuffer(1,Math.ceil(len*ctx.sampleRate),ctx.sampleRate),a=buf.getChannelData(0)
+   for(let i=0;i<a.length;i++)a[i]=(Math.random()*2-1)*(i/ctx.sampleRate<.032&&i/ctx.sampleRate%.011>.005?.15:1)
+   const filter=ctx.createBiquadFilter();filter.type='highpass';filter.frequency.value=1100
+   src.buffer=buf;src.connect(filter);filter.connect(env);src.start(t)
+  }else{
+   const o=ctx.createOscillator();o.type=pulse?'triangle':'sine'
+   o.frequency.setValueAtTime(pulse?540:155,t);o.frequency.exponentialRampToValueAtTime(pulse?270:64,t+.024)
+   if(!pulse)o.frequency.exponentialRampToValueAtTime(43,t+.18)
+   o.connect(env);o.start(t);o.stop(t+len)
+  }
+  return
+ }
  let freq=440*2**((n-69)/12),g=ctx.createGain(),osc=ctx.createOscillator(),filter=ctx.createBiquadFilter()
  osc.type=kind==='Pad'?'sawtooth':kind==='Bass'?'triangle':'sine'
  osc.frequency.value=freq
@@ -101,7 +119,7 @@ function makeDemo(){
 async function load(t){
  if(data.has(t))return
  let f=t.file,obj
- if(f===demoKey&&t.pattern)obj={notes:t.pattern}
+ if((f===demoKey||f==="beat-v1")&&t.pattern)obj={notes:t.pattern}
  else if(f==='original'||f==='gentle')obj={notes:rolls.flatMap((a,i)=>a.filter(n=>f!=='gentle'||n!==74).map(n=>[i*4,4,n,78])).concat([[3,1,79,75],[19,1,79,75]])}
  else if(f==='sub')obj={notes:roots.flatMap((n,i)=>[[0,.8],[1.5,.35],[2,.78],[3.5,.34]].map(([x,l])=>[i*4+x,l,n,90]))}
  else if(t.kind)obj=parse(await raw(f)).tracks[t.idx]
@@ -157,8 +175,8 @@ function cover(i){
 }
 $('#studio').innerHTML=`<aside><div class="logo"><svg width="32" height="32" viewBox="0 0 32 32"><path fill="#b59afa" d="M16 0l3.4 10.5L29 3l-6.7 10L32 16l-10 3 7 10-10-7-3 10-3-10-10 7 7-10-10-3 10-3L3 3l10 7z"/></svg>starchord</div><div class="section">我的项目 ${btn('addProject','add','新建项目')}</div><div id="projects"></div><div class="section">项目编排 ${btn('addScene','add','新建编排')}</div><div id="scenes"></div><button id="importOld">导入旧版工作台</button><input type="file" hidden id="oldfile" accept=".html"><div class="spacer"></div><button id="notes">${icon('note')}制作笔记</button><div class="private">${icon('lock')}素材保存在此浏览器</div></aside>
 <main><header>${btn('menu','menu','项目列表')}<div id="title"></div><div class="gap"></div><span id="sync">连接中</span>${btn('upload','up','导入音频或 MIDI','导入素材')}</header>
-<div class="content"><div class="transport"><div class="group">${btn('prev','prev','回到起点')}${btn('play','play','播放或暂停')}${btn('loop','loop','循环播放')}</div><div class="counter"><b id="clock">01.1.1</b><small id="elapsed">0:00</small></div><div class="tempo"><input aria-label="速度" id="bpm" type="number" min="40" max="240" title="变速会同时改变音频音高"> BPM</div><label>循环 <select id="from"></select> – <select id="to"></select></label><div class="gap"></div><div class="group" id="ab"><button id="a">A 原版</button><button id="b">B 优化</button><button id="c">C 微调</button></div></div>
-<section><div class="panel" id="panel"></div><div id="scroll"><div id="grid"></div></div><div id="info"></div></section>
+<div class="content"><div class="transport"><div class="group">${btn('prev','prev','回到起点')}${btn('play','play','播放或暂停')}${btn('loop','loop','循环播放')}</div><div class="counter"><b id="clock">01.1.1</b><small id="elapsed">0:00</small></div><div class="tempo"><input aria-label="速度" id="bpm" step="0.1" type="number" min="40" max="240" title="变速会同时改变音频音高"> BPM</div><label>循环 <select id="from"></select> – <select id="to"></select></label><div class="gap"></div><div class="group" id="ab"><button id="a">A 原版</button><button id="b">B 优化</button><button id="c">C 微调</button></div></div>
+<section id="report" style="padding:16px;margin-bottom:14px" hidden></section><section><div class="panel" id="panel"></div><div id="scroll"><div id="grid"></div></div><div id="info"></div></section>
 <div class="panel mixer"><strong>${icon('mix')} 分轨混音</strong><span id="count"></span><div class="gap"></div>${btn('save','cloud','保存混音和轨道设置','保存混音')}</div><section id="mix"></section>
 <div class="bottom">空格键 播放 / 暂停　 ·　 点击时间尺定位　 ·　 拖入 MIDI 或音频添加分轨</div></div></main>
 <dialog id="modal"></dialog><div id="msg" hidden></div><input type="file" id="file" hidden multiple accept=".mid,.midi,.wav,.mp3,.flac,.m4a,.ogg">`
@@ -211,14 +229,15 @@ function grid(){
  paint()
 }
 function draw(){
+ report()
  let t=current()
  $('#ab').hidden=!scene().ab;$('#a').classList.toggle('on',tracks()[0]?.file==='original');$('#b').classList.toggle('on',tracks()[0]?.file==='InTime_Chorus_Keys_126.mid');$('#c').classList.toggle('on',tracks()[0]?.file==='gentle')
  $('#loop').classList.toggle('selected',loop)
- $('#panel').innerHTML='<strong>'+icon(t?.kind?'keys':'wave')+(t?.kind?'钢琴卷帘':'波形')+'</strong>'+(t?.kind?'<select id="kind" aria-label="音色">'+['Keys','Pad','Bass'].map((x,i)=>'<option value="'+x+'" '+(t.kind===x?'selected':'')+'>'+['电钢琴','柔和 Pad','低音'][i]+'</option>').join('')+'</select><label>MIDI 移调 <input id="shift" type="number" min="-24" max="24" value="'+shift+'"></label>':'')+'<div class="gap"></div>'+btn('out','minus','缩小')+'<small>'+Math.round(zoom*100)+'%</small>'+btn('in','add','放大')+(t?.kind?btn('exportMidi','down','导出所有 MIDI 分轨','MIDI'):'')
+ $('#panel').innerHTML='<strong>'+icon(t?.kind?'keys':'wave')+(t?.kind?'钢琴卷帘':'波形')+'</strong>'+(t?.kind?'<select id="kind" aria-label="音色">'+['Keys','Pad','Bass','Drums'].map((x,i)=>'<option value="'+x+'" '+(t.kind===x?'selected':'')+'>'+['电钢琴','柔和 Pad','低音','鼓组'][i]+'</option>').join('')+'</select><label>MIDI 移调 <input id="shift" type="number" min="-24" max="24" value="'+shift+'"></label>':'')+'<div class="gap"></div>'+btn('out','minus','缩小')+'<small>'+Math.round(zoom*100)+'%</small>'+btn('in','add','放大')+(t?.kind?btn('exportMidi','down','导出所有 MIDI 分轨','MIDI'):'')
  if(t?.kind){
  $('#kind').onchange=e=>{t.kind=e.target.value;seek(pos)}
  $('#shift').onchange=e=>{shift=Math.max(-24,Math.min(24,Math.round(+e.target.value)));e.target.value=shift;seek(pos);grid()}
- $('#exportMidi').onclick=()=>{let list=tracks().filter(t=>notes(t).length).map(t=>({notes:notes(t).map(([x,...rest])=>[x+t.offset,...rest])}));if(list.length)download(exportMidi(list,bpm,shift),project().name+'_'+bpm+'.mid')}
+ $('#exportMidi').onclick=()=>{let list=tracks().filter(t=>notes(t).length).map(t=>({kind:t.kind,notes:notes(t).map(([x,...rest])=>[x+t.offset,...rest])}));if(list.length)download(exportMidi(list,bpm,shift),project().name+'_'+bpm+'.mid')}
  }
  $('#in').onclick=()=>{zoom=Math.min(4,zoom*1.25);draw()};$('#out').onclick=()=>{zoom=Math.max(.5,zoom/1.25);draw()}
  grid()
@@ -230,7 +249,7 @@ function draw(){
  q('.mini').onclick=e=>{let r=q('.mini').getBoundingClientRect();sel=i;seek((e.clientX-r.left)/r.width*total());draw()}
  for(let key of ['mute','solo'])q('.'+key).onclick=()=>{tr[key]=!tr[key];vol();draw()}
  q('input').oninput=e=>{tr.vol=+e.target.value;vol()}
- q('.dl').onclick=()=>{if(tr.kind&&notes(tr).length)download(exportMidi([data.get(tr)],bpm,shift),tr.name+'.mid');else if(!tr.kind)localDownload(tr)}
+ q('.dl').onclick=()=>{if(tr.kind&&notes(tr).length)download(exportMidi([{notes:notes(tr),kind:tr.kind}],bpm,shift),tr.name+'.mid');else if(!tr.kind)localDownload(tr)}
  q('.settings').onclick=()=>form('track',i)
  });paint()
 }
@@ -337,6 +356,83 @@ $('#oldfile').onchange=async e=>{
  await save();await open(idx,0);document.body.classList.remove('menu')
  }catch(err){msg(err.message)}
 }
+// #beat: title, bpm, loop start, kick/body and tail range, intro start,
+// pulse band, then dot-separated bars for kick, clap, pulse and impact.
+// Steps 1..G are sixteenths. Lowercase letters mark softer hits.
+// #analysis= base64url UTF-8 JSON [title, style, key, [[name,bpm,bars,report,[[label,kind,notes]]]]]
+function analysisLink(hash){
+ if(hash.length>64000)throw Error()
+ const raw=atob(hash.slice(10).replaceAll('-','+').replaceAll('_','/'))
+ const [name,style,key,parts]=JSON.parse(new TextDecoder().decode(Uint8Array.from(raw,c=>c.charCodeAt(0))))
+ const str=(s,n=80)=>{if(typeof s!=='string'||s.length>n)throw Error();return s}
+ const list=(a,n)=>{if(!Array.isArray(a)||!a.length||a.length>n)throw Error();return a}
+ const scenes=list(parts,16).map(([title,bpm,bars,report,lanes])=>{
+  if(!Number.isFinite(bpm)||bpm<40||bpm>240||!Number.isInteger(bars)||bars<1||bars>256)throw Error()
+  const tracks=list(lanes,24).map(([label,kind,notes])=>{
+   if(!['Keys','Pad','Bass','Drums'].includes(kind))throw Error()
+   const pattern=list(notes,2048).map(([x,l,n,v])=>{
+    if(![x,l,n,v].every(Number.isFinite)||x<0||l<=0||x+l>bars*4||!Number.isInteger(n)||n<0||n>127||!Number.isInteger(v)||v<1||v>127)throw Error()
+    return [x,l,n,v]
+   })
+   return {...M(str(label),'score-v1',0,kind),pattern}
+  })
+  return {name:str(title),bpm,bars,report:str(report,3000),tracks,score:true}
+ })
+ return {name:str(name),style:str(style),key:str(key),scenes,beatId:hash,memo:scenes.map(s=>s.report).join('\\n')}
+}
+function beatLink(hash){
+ if(hash.length>4096)throw Error()
+ const parts=hash.slice(6).split('~')
+ if(parts.length!==14||parts[13]!=='v1')throw Error()
+ const name=decodeURIComponent(parts[0]).replaceAll('_',' ').trim()
+ const [tempo,start,peak,low,high,intro,min,max]=parts.slice(1,9).map(Number)
+ if(!name||name.length>80||parts.slice(1,9).some(x=>!/^\d{1,5}(\.\d{1,3})?$/.test(x))||tempo<40||tempo>240)throw Error()
+ function section(title,time,detail,i,lanes){
+  const bars=parts[i].split('.').length
+  const tracks=lanes.map(([label,note,velocity],k)=>{
+   const rows=parts[i+k].split('.'), pattern=[]
+   if(rows.length!==bars||bars>32)throw Error()
+   rows.forEach((row,b)=>{
+    if(!/^[1-9a-g]*$/i.test(row)||new Set(row.toUpperCase()).size!==row.length)throw Error()
+    for(const c of row){
+     const step=parseInt(c,17)-1
+     const v=note===76?(step%4?55:90):/[a-g]/.test(c)?65:velocity
+     pattern.push([4*b+step/4,.175,note,v])
+    }
+   })
+   return {...M(label,'beat-v1',0,'Drums'),pattern}
+  }).filter(t=>t.pattern.length)
+  if(!tracks.length)throw Error()
+  return {name:title,bpm:tempo,bars,tracks,report:'原曲 '+time.toFixed(2)+' 秒起 · '+detail}
+ }
+ const scenes=[section('鼓组循环',start,'Kick 主体约 '+peak+' Hz，尾音约 '+low+'–'+high+' Hz。浅色格为弱击。',9,[['Kick',36,112],['Clap',39,100]]),
+ section('前奏参考',intro,'节奏声约 '+min+'–'+max+' Hz。Pulse 标记听感节奏，Impact 标记低频重击。',11,[['Pulse',76,90],['Impact',36,110]])]
+ return {name,style:'节奏分析',key:'4/4',scenes,beatId:hash,memo:scenes.map(s=>s.name+' · '+s.report).join('\n')}
+}
+function report(){
+ const box=$('#report'),s=scene()
+ box.hidden=!s.report
+ if(!s.report){box.replaceChildren();return}
+ let html='<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><strong>音乐分析</strong>'
+ project().scenes.forEach((part,i)=>{if(part.report)html+='<button data-part="'+i+'" class="'+(j===i?'primary':'')+'">'+esc(part.name)+'</button>'})
+ html+='</div><p style="white-space:pre-line;overflow-wrap:anywhere;line-height:1.7;margin:10px 0">'+esc(s.report)+' 每拍 '+(60000/s.bpm).toFixed(1)+' ms · 每格 '+(15000/s.bpm).toFixed(1)+' ms</p>'
+ if(!s.score){
+ html+='<div style="max-height:290px;overflow:auto"><div style="min-width:448px;display:grid;grid-template-columns:78px repeat(16,1fr);gap:4px;text-align:center;line-height:23px;font-size:12px"><span>1/16</span>'
+ for(let i=1;i<=16;i++)html+='<span>'+i+'</span>'
+ for(let b=0;b<s.bars;b++)s.tracks.forEach((t,i)=>{
+  if(t.file!=='beat-v1')return
+  html+='<span style="text-align:left">'+(b+1)+' · '+esc(t.name)+'</span>'
+  for(let k=0;k<16;k++){
+   const x=b*4+k/4,v=t.pattern.find(a=>a[0]+t.offset===x)?.[3]
+   html+='<button data-beat="'+x+'" title="第 '+(b+1)+' 小节 · 第 '+(k+1)+' 格 · 力度 '+(v||0)+'" style="padding:0;min-width:0;height:22px;border:0;border-radius:4px;background:'+(v?colors[i%5]:k%8<4?'#283040':'#343d50')+';opacity:'+(v&&v<80?.48:1)+'"></button>'
+  }
+ })
+ html+='</div></div><small style="display:block;margin-top:10px">点击格子定位 · 力度为估算，试听使用合成鼓声 · 保存混音可留在本机</small>'
+ }
+ box.innerHTML=html
+ box.querySelectorAll('[data-part]').forEach(el=>el.onclick=()=>open(p,+el.dataset.part))
+ box.querySelectorAll('[data-beat]').forEach(el=>el.onclick=()=>seek(+el.dataset.beat))
+}
 async function boot(){
  tick()
  try{
@@ -348,6 +444,15 @@ async function boot(){
  let demo=projects.findIndex(x=>x.demoKey===demoKey)
  if(demo<0)demo=projects.push(makeDemo())-1
  if(new URLSearchParams(location.search).get('project')==='afterglow'||!projects.some(x=>!x.demoKey&&x.scenes.some(s=>s.tracks.length)))idx=[demo,0]
+ if(/^#(beat|analysis)=/.test(location.hash)){
+  try{
+   const item=location.hash.startsWith('#beat=')?beatLink(location.hash):analysisLink(location.hash)
+   let k=projects.findIndex(pr=>pr.beatId===item.beatId)
+   if(k<0)k=projects.push(item)-1
+   idx=[k,0]
+  }catch{msg('分析链接不完整，请重新复制')}
+ }
  if(projects[idx[0]]?.scenes[idx[1]])await open(idx[0],idx[1]);else await open(0,0)
 }
+window.addEventListener('hashchange',()=>{if(/^#(beat|analysis)=/.test(location.hash))location.reload()})
 boot()
